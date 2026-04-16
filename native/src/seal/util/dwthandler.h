@@ -94,6 +94,19 @@ namespace seal
             void transform_to_rev(
                 ValueType *values, int log_n, const RootType *roots, const ScalarType *scalar = nullptr) const
             {
+                // Alias and alignment hints for auto-vectorization.
+#if SEAL_COMPILER == SEAL_COMPILER_MSVC
+                ValueType *__restrict values_ptr = values;
+                const RootType *__restrict roots_ptr = roots;
+#else
+                ValueType *__restrict__ values_ptr = values;
+                const RootType *__restrict__ roots_ptr = roots;
+#endif
+#if (SEAL_COMPILER == SEAL_COMPILER_CLANG) || (SEAL_COMPILER == SEAL_COMPILER_GCC)
+                values_ptr = static_cast<ValueType *>(__builtin_assume_aligned(values_ptr, alignof(ValueType)));
+                roots_ptr = static_cast<const RootType *>(__builtin_assume_aligned(roots_ptr, alignof(RootType)));
+#endif
+
                 // constant transform size
                 size_t n = size_t(1) << log_n;
                 // registers to hold temporary values
@@ -114,9 +127,14 @@ namespace seal
                     {
                         for (std::size_t i = 0; i < m; i++)
                         {
-                            r = *++roots;
-                            x = values + offset;
+                            r = *++roots_ptr;
+                            x = values_ptr + offset;
                             y = x + gap;
+#if SEAL_COMPILER == SEAL_COMPILER_CLANG
+#pragma clang loop unroll_count(4)
+#elif SEAL_COMPILER == SEAL_COMPILER_GCC
+#pragma GCC unroll 4
+#endif
                             for (std::size_t j = 0; j < gap; j++)
                             {
                                 u = arithmetic_.guard(*x);
@@ -131,9 +149,14 @@ namespace seal
                     {
                         for (std::size_t i = 0; i < m; i++)
                         {
-                            r = *++roots;
-                            x = values + offset;
+                            r = *++roots_ptr;
+                            x = values_ptr + offset;
                             y = x + gap;
+#if SEAL_COMPILER == SEAL_COMPILER_CLANG
+#pragma clang loop unroll_count(4)
+#elif SEAL_COMPILER == SEAL_COMPILER_GCC
+#pragma GCC unroll 4
+#endif
                             for (std::size_t j = 0; j < gap; j += 4)
                             {
                                 u = arithmetic_.guard(*x);
@@ -167,25 +190,25 @@ namespace seal
                     RootType scaled_r;
                     for (std::size_t i = 0; i < m; i++)
                     {
-                        r = *++roots;
+                        r = *++roots_ptr;
                         scaled_r = arithmetic_.mul_root_scalar(r, *scalar);
-                        u = arithmetic_.mul_scalar(arithmetic_.guard(values[0]), *scalar);
-                        v = arithmetic_.mul_root(values[1], scaled_r);
-                        values[0] = arithmetic_.add(u, v);
-                        values[1] = arithmetic_.sub(u, v);
-                        values += 2;
+                        u = arithmetic_.mul_scalar(arithmetic_.guard(values_ptr[0]), *scalar);
+                        v = arithmetic_.mul_root(values_ptr[1], scaled_r);
+                        values_ptr[0] = arithmetic_.add(u, v);
+                        values_ptr[1] = arithmetic_.sub(u, v);
+                        values_ptr += 2;
                     }
                 }
                 else
                 {
                     for (std::size_t i = 0; i < m; i++)
                     {
-                        r = *++roots;
-                        u = arithmetic_.guard(values[0]);
-                        v = arithmetic_.mul_root(values[1], r);
-                        values[0] = arithmetic_.add(u, v);
-                        values[1] = arithmetic_.sub(u, v);
-                        values += 2;
+                        r = *++roots_ptr;
+                        u = arithmetic_.guard(values_ptr[0]);
+                        v = arithmetic_.mul_root(values_ptr[1], r);
+                        values_ptr[0] = arithmetic_.add(u, v);
+                        values_ptr[1] = arithmetic_.sub(u, v);
+                        values_ptr += 2;
                     }
                 }
             }
