@@ -12,6 +12,11 @@
 #include "seal/util/uintarithsmallmod.h"
 #include "seal/util/uintcore.h"
 #include <stdexcept>
+#if defined(_M_ARM64)
+#include <arm64_neon.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace seal
 {
@@ -60,11 +65,194 @@ namespace seal
                 return SEAL_COND_SELECT(a >= two_times_modulus_, a - two_times_modulus_, a);
             }
 
+            inline std::uint64_t two_times_modulus() const
+            {
+                return two_times_modulus_;
+            }
+
         private:
             Modulus modulus_;
 
             std::uint64_t two_times_modulus_;
         };
+
+        template <>
+        inline void DWTHandler<std::uint64_t, MultiplyUIntModOperand, MultiplyUIntModOperand>::transform_to_rev(
+            std::uint64_t *values, int log_n, const MultiplyUIntModOperand *roots, const MultiplyUIntModOperand *scalar)
+            const
+        {
+#if SEAL_COMPILER == SEAL_COMPILER_MSVC
+            std::uint64_t *__restrict values_ptr = values;
+            const MultiplyUIntModOperand *__restrict roots_ptr = roots;
+#else
+            std::uint64_t *__restrict__ values_ptr = values;
+            const MultiplyUIntModOperand *__restrict__ roots_ptr = roots;
+#endif
+#if (SEAL_COMPILER == SEAL_COMPILER_CLANG) || (SEAL_COMPILER == SEAL_COMPILER_GCC)
+            values_ptr = static_cast<std::uint64_t *>(__builtin_assume_aligned(values_ptr, alignof(std::uint64_t)));
+            roots_ptr = static_cast<const MultiplyUIntModOperand *>(
+                __builtin_assume_aligned(roots_ptr, alignof(MultiplyUIntModOperand)));
+#endif
+
+            size_t n = size_t(1) << log_n;
+            MultiplyUIntModOperand r;
+            std::uint64_t u;
+            std::uint64_t v;
+            std::uint64_t *x = nullptr;
+            std::uint64_t *y = nullptr;
+            std::uint64_t two_times_modulus = arithmetic_.two_times_modulus();
+#if defined(__aarch64__) || defined(_M_ARM64)
+            const uint64x2_t two_times_modulus_vec = vdupq_n_u64(two_times_modulus);
+#endif
+            size_t gap = n >> 1;
+            size_t m = 1;
+
+            for (; m < (n >> 1); m <<= 1)
+            {
+                size_t offset = 0;
+                if (gap < 4)
+                {
+                    for (size_t i = 0; i < m; i++)
+                    {
+                        r = *++roots_ptr;
+                        x = values_ptr + offset;
+                        y = x + gap;
+#if defined(__aarch64__) || defined(_M_ARM64)
+                        size_t j = 0;
+                        for (; (j + 1) < gap; j += 2)
+                        {
+                            uint64x2_t x_vec = vld1q_u64(x);
+                            uint64_t v0 = arithmetic_.mul_root(y[0], r);
+                            uint64_t v1 = arithmetic_.mul_root(y[1], r);
+                            uint64x2_t v_vec = vsetq_lane_u64(v1, vdupq_n_u64(v0), 1);
+                            uint64x2_t mask = vcgeq_u64(x_vec, two_times_modulus_vec);
+                            uint64x2_t u_vec = vbslq_u64(mask, vsubq_u64(x_vec, two_times_modulus_vec), x_vec);
+                            uint64x2_t x_out = vaddq_u64(u_vec, v_vec);
+                            uint64x2_t y_out = vsubq_u64(vaddq_u64(u_vec, two_times_modulus_vec), v_vec);
+                            vst1q_u64(x, x_out);
+                            vst1q_u64(y, y_out);
+                            x += 2;
+                            y += 2;
+                        }
+                        for (; j < gap; j++)
+                        {
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+                        }
+#else
+#if SEAL_COMPILER == SEAL_COMPILER_CLANG
+#pragma clang loop unroll_count(4)
+#elif SEAL_COMPILER == SEAL_COMPILER_GCC
+#pragma GCC unroll 4
+#endif
+                        for (size_t j = 0; j < gap; j++)
+                        {
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+                        }
+#endif
+                        offset += (gap << 1);
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < m; i++)
+                    {
+                        r = *++roots_ptr;
+                        x = values_ptr + offset;
+                        y = x + gap;
+#if defined(__aarch64__) || defined(_M_ARM64)
+                        for (size_t j = 0; j < gap; j += 4)
+                        {
+                            uint64x2_t x_vec0 = vld1q_u64(x);
+                            uint64x2_t x_vec1 = vld1q_u64(x + 2);
+                            uint64_t v0 = arithmetic_.mul_root(y[0], r);
+                            uint64_t v1 = arithmetic_.mul_root(y[1], r);
+                            uint64_t v2 = arithmetic_.mul_root(y[2], r);
+                            uint64_t v3 = arithmetic_.mul_root(y[3], r);
+                            uint64x2_t v_vec0 = vsetq_lane_u64(v1, vdupq_n_u64(v0), 1);
+                            uint64x2_t v_vec1 = vsetq_lane_u64(v3, vdupq_n_u64(v2), 1);
+                            uint64x2_t mask0 = vcgeq_u64(x_vec0, two_times_modulus_vec);
+                            uint64x2_t mask1 = vcgeq_u64(x_vec1, two_times_modulus_vec);
+                            uint64x2_t u_vec0 = vbslq_u64(mask0, vsubq_u64(x_vec0, two_times_modulus_vec), x_vec0);
+                            uint64x2_t u_vec1 = vbslq_u64(mask1, vsubq_u64(x_vec1, two_times_modulus_vec), x_vec1);
+                            uint64x2_t x_out0 = vaddq_u64(u_vec0, v_vec0);
+                            uint64x2_t x_out1 = vaddq_u64(u_vec1, v_vec1);
+                            uint64x2_t y_out0 = vsubq_u64(vaddq_u64(u_vec0, two_times_modulus_vec), v_vec0);
+                            uint64x2_t y_out1 = vsubq_u64(vaddq_u64(u_vec1, two_times_modulus_vec), v_vec1);
+                            vst1q_u64(x, x_out0);
+                            vst1q_u64(x + 2, x_out1);
+                            vst1q_u64(y, y_out0);
+                            vst1q_u64(y + 2, y_out1);
+                            x += 4;
+                            y += 4;
+                        }
+#else
+#if SEAL_COMPILER == SEAL_COMPILER_CLANG
+#pragma clang loop unroll_count(4)
+#elif SEAL_COMPILER == SEAL_COMPILER_GCC
+#pragma GCC unroll 4
+#endif
+                        for (size_t j = 0; j < gap; j += 4)
+                        {
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+
+                            u = arithmetic_.guard(*x);
+                            v = arithmetic_.mul_root(*y, r);
+                            *x++ = arithmetic_.add(u, v);
+                            *y++ = arithmetic_.sub(u, v);
+                        }
+#endif
+                        offset += (gap << 1);
+                    }
+                }
+                gap >>= 1;
+            }
+
+            if (scalar != nullptr)
+            {
+                MultiplyUIntModOperand scaled_r;
+                for (size_t i = 0; i < m; i++)
+                {
+                    r = *++roots_ptr;
+                    scaled_r = arithmetic_.mul_root_scalar(r, *scalar);
+                    u = arithmetic_.mul_scalar(arithmetic_.guard(values_ptr[0]), *scalar);
+                    v = arithmetic_.mul_root(values_ptr[1], scaled_r);
+                    values_ptr[0] = arithmetic_.add(u, v);
+                    values_ptr[1] = arithmetic_.sub(u, v);
+                    values_ptr += 2;
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i < m; i++)
+                {
+                    r = *++roots_ptr;
+                    u = arithmetic_.guard(values_ptr[0]);
+                    v = arithmetic_.mul_root(values_ptr[1], r);
+                    values_ptr[0] = arithmetic_.add(u, v);
+                    values_ptr[1] = arithmetic_.sub(u, v);
+                    values_ptr += 2;
+                }
+            }
+        }
 
         class NTTTables
         {
